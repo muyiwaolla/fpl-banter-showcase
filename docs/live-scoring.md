@@ -1,80 +1,40 @@
-# Live Scoring and Refresh Model
+[FPL Banter](../README.md) / Live scoring
 
-## Goal
+# What happens after a goal?
 
-The product should feel live during an active gameweek without making every page refresh hit the official FPL API.
+Two mini-leagues have 40 managers each. Ten managers play in both. A player scores and the group chats fill up with people checking the table.
 
-The solution is a shared refresh model.
+The refresh needs **70 distinct squads** for this example. Once those squads are cached for the season and gameweek, the next score update can reuse them. The two leagues still need separate standings.
 
-## Live flow
+## From the pitch to the screen
 
 ```mermaid
 sequenceDiagram
-    participant FPL as Official FPL API
+    participant FPL as Fantasy Premier League
     participant Worker as Background worker
-    participant DB as Local state
-    participant API as FPL Banter API
-    participant Browser as Browser
-
-    Worker->>FPL: Shared live refresh
-    FPL-->>Worker: Updated event/player data
-    Worker->>DB: Recalculate + persist snapshots
-
-    Browser->>API: Open/refresh league
-    API->>DB: Read persisted snapshot
-    DB-->>API: Current application state
-    API-->>Browser: Standings / banter / MOTM
+    participant DB as MongoDB
+    participant API as FastAPI
+    participant UI as Browser
+    Worker->>FPL: Request shared player scores during live play
+    FPL-->>Worker: Updated gameweek data
+    Worker->>DB: Read saved rosters and picks
+    DB-->>Worker: Teams for this gameweek
+    Worker->>Worker: Calculate provisional league scores
+    Worker->>DB: Save league snapshots
+    UI->>API: Open the standings
+    API->>DB: Read the league snapshot
+    DB-->>API: Current saved result
+    API-->>UI: Standings with gameweek and status
 ```
 
-## Key design choice
+The upstream service publishes player data on its own schedule. A background check looks for live fixtures and triggers a shared refresh during play. Opening a standings page reads the saved result. Repeated refreshes cannot force a goal to appear sooner.
 
-A real-world football event does not directly trigger FPL Banter.
+## What the traffic saving means
 
-For example, if a player scores:
+Reusing picks avoids duplicate squad work for a manager in multiple leagues. Sharing one player feed avoids fetching the same goal separately for every team. The service still needs roster pages, missing squads and occasional retries. The example counts unique squads. Actual traffic depends on cache coverage and upstream availability.
 
-1. FPL updates its own data.
-2. The next scheduled FPL Banter refresh sees the updated data.
-3. The application recalculates the affected live state.
-4. The new snapshot is persisted.
-5. Browser reads then see the new result.
+## Why the live lead can change
 
-This trades unnecessary event complexity for a predictable, controlled refresh cadence.
+A captain might play no minutes. A substitute might come off the bench. Bonus points and official corrections can arrive later. During play, the table and [head-to-head](rivalries.md) carry provisional scores. Once the gameweek settles, a separate [finalisation check](reliability.md) compares the processed teams with the official roster.
 
-## Shared polling
-
-The application fetches shared event-level FPL data on a schedule while fixtures are live.
-
-Manager picks are also prepared centrally so multiple league pages do not independently request the same information.
-
-## Live standings
-
-The live layer combines:
-
-- stored manager/league context
-- cached picks
-- current event data
-- local scoring logic
-- current season/gameweek context
-
-The result is persisted and reused by browser requests.
-
-## Provisional vs final
-
-The live scorer is intentionally provisional.
-
-Some FPL outcomes are not safe to treat as final until official processing settles, especially around:
-
-- autosubs
-- vice-captain substitution
-- late bonus-point changes
-- post-match corrections
-
-The system therefore separates:
-
-**Live state**  
-Fast, useful, provisional.
-
-**Final state**  
-Reconciled against finished official data and protected by completeness checks.
-
-That distinction is important: a live product does not need to pretend uncertainty does not exist.
+A [shared card](sharing.md) keeps the result that prompted the message, including its provisional label.

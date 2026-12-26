@@ -1,101 +1,41 @@
-# System Architecture
+[FPL Banter](../README.md) / Architecture
 
-## Overview
+# How a match reaches a mini-league
 
-FPL Banter is built around a simple principle:
+FPL Banter has two different workloads. A goal affects many leagues at once. A manager following an invitation needs an answer about one team. I handle these through separate paths so ordinary standings reads can share work while a new manager can still get a current membership check.
 
-> Fetch shared FPL data once, process it centrally, and serve application users from local state.
-
-This matters because Fantasy Premier League is an external dependency. A page view should not become an upstream API request.
-
-## Main components
+## Shared matchday work
 
 ```mermaid
-flowchart LR
-    subgraph Upstream
-        FPL[Official FPL API]
-    end
-
-    subgraph Background
-        BEAT[Celery Beat / scheduled jobs]
-        WORKER[Celery workers]
-        CACHE[(Redis)]
-    end
-
-    subgraph Application
-        DB[(MongoDB)]
-        API[FastAPI]
-        UI[React frontend]
-    end
-
-    FPL --> WORKER
-    BEAT --> WORKER
-    WORKER --> CACHE
-    WORKER --> DB
-    CACHE --> API
-    DB --> API
-    API --> UI
+flowchart TD
+    Beat[Celery Beat] -->|Schedules jobs| Broker[(Redis broker)]
+    Broker --> Workers[Celery workers]
+    FPL[Fantasy Premier League] -->|Rosters, picks and player scores| Workers
+    Workers -->|Write snapshots and final results| Store[(MongoDB)]
+    Store -->|Read league state| API[FastAPI]
+    API -->|Standings and rivalries| UI[React]
 ```
 
-## Backend
+The background jobs prepare league rosters, reuse manager picks across leagues and collect shared player scores while matches are live. Workers store provisional results separately from settled gameweek data. The API checks access and returns the appropriate view.
 
-The FastAPI application owns the public application API. It handles:
+A manager can appear in several leagues. Their squad for a given season and gameweek is reusable. Their position, weekly rival and awards belong to a particular league.
 
-- authentication
-- team-linking and verification flows
-- league creation and joining
-- standings reads
-- banter-stat reads
-- monthly-winner reads
-- administrative actions
-- access control for private leagues
+[Trace a goal through the system](live-scoring.md) · [See how final scores are checked](reliability.md)
 
-The request path is deliberately separated from the heavy FPL refresh path.
+## Interactive lookups
 
-## Background processing
+The React client talks to FastAPI. Actions such as looking up a team, discovering a league or confirming a membership can require an upstream request. The server controls those lookups, applies request pacing and handles temporary failures.
 
-Celery is used for work that should not happen inside a normal browser request.
+The distinction matters for a [new member](joining.md). A membership check can succeed before the shared table refreshes. The interface can acknowledge the successful join without inventing a rank.
 
-Typical background responsibilities include:
+## Responsibilities
 
-- refreshing league data
-- preparing gameweek data
-- collecting manager picks
-- processing live event data
-- calculating derived league statistics
-- reconciling completed gameweeks
+| Component | Responsibility |
+| --- | --- |
+| React and Tailwind CSS | Mobile and desktop views, sign-up, commissioner controls and share previews |
+| FastAPI and Python | Authentication, permissions, league operations, team checks and presentation of results |
+| MongoDB | Accounts, memberships, league rosters, gameweek records, tracked rivals and share records |
+| Celery Beat, Redis and Celery workers | Scheduling, queuing, refreshes and reconciliation |
+| Linux hosting | Separate staging and production services |
 
-Redis acts as the task broker and is also useful for short-lived/shared state where appropriate.
-
-## Persistence
-
-MongoDB stores application state such as:
-
-- FPL Banter leagues
-- linked manager identities
-- league membership metadata
-- gameweek aggregates
-- standings data
-- derived banter statistics
-- monthly winners
-- finalised snapshots
-
-Finished data is season-scoped and gameweek-scoped so one season cannot silently contaminate another.
-
-## Frontend
-
-The React application consumes the FPL Banter API, not the official FPL API directly.
-
-That gives the product one controlled data path and keeps upstream behaviour out of the browser.
-
-## Environment model
-
-The application is operated across three environments:
-
-- **Local** — development and automated testing
-- **Staging** — production-like verification before release
-- **Production** — live user traffic
-
-Changes are validated locally, then on staging, before being released to production.
-
-This has been especially useful for data-flow changes where a successful build is not enough; the final validation must include real league behaviour.
+[Engineering decisions and testing](engineering-decisions.md)

@@ -1,72 +1,42 @@
-# Reliability and Gameweek Finalisation
+[FPL Banter](../README.md) / Reliability
 
-## Why finalisation matters
+# A job finished successfully. Where were the other teams?
 
-A live system can be approximately current during a match. A finished gameweek cannot be approximately correct.
+In an early version, a completed refresh could publish a partial league result. The worker had processed every team in the list it received. The problem was the list itself.
 
-Once a gameweek is marked final, standings, banter statistics, and monthly outcomes may all depend on it.
+An FPL league might have 40 teams and only six registered FPL Banter members. Processing six out of six would look successful while leaving 34 teams out of contention for an award. These numbers illustrate the failure.
 
-That means finalisation needs stronger guarantees than live refreshes.
+## Fixing the input
 
-## Failure discovered
-
-During production testing, a completed aggregate could become authoritative even though only a subset of the official FPL league roster had been processed.
-
-The visible symptom was misleading final league data.
-
-The deeper problem was architectural: the finalisation path trusted incomplete application membership data instead of validating against the full official league roster.
-
-## Corrected finalisation flow
+I changed finalisation to start with the official league roster. It establishes which managers must be represented for the relevant season and gameweek. Official manager history supplies settled gameweek scores, total points and transfer costs.
 
 ```mermaid
 flowchart TD
-    A[Gameweek finished] --> B[Load official FPL league roster]
-    B --> C[Build expected manager set]
-    C --> D[Fetch/process manager gameweek history]
-    D --> E{Expected managers processed?}
-    E -- No --> F[Do not finalise]
-    E -- Yes --> G[Calculate final standings + stats]
-    G --> H[Persist finished aggregate]
-    H --> I[Finished read paths use final aggregate]
+    A[Gameweek finished] --> B[Load the official league roster]
+    B --> C[Collect manager results for this gameweek]
+    C --> D{Expected teams covered?}
+    D -->|No| E[Withhold final result and allow recovery]
+    D -->|Yes| F[Calculate standings and awards]
+    F --> G[Store the final result]
+    G --> H[Prefer the final result on subsequent reads]
 ```
 
-## Completeness guard
+An unavailable manager record needs investigation or a retry. Treating it as a score of zero could change the league winner.
 
-The finished aggregate is not promoted simply because a worker completed a loop.
+## Fixing what the browser reads
 
-The application compares the processed result against the expected official roster. If the refresh is incomplete, the finished state is blocked.
+A second issue appeared when a gameweek ended. The live snapshot correctly stopped being shown, but the standings page could fall back to an older cached table even when the new final result was available.
 
-This prevents a partial dataset from becoming the authoritative source used by the UI.
+I changed the order of the reads to prefer the finished aggregate for that league, season and gameweek. That made the finalisation work visible to managers.
 
-## Official history as final truth
+## Regression cases
 
-For a finished gameweek, official manager history is preferred for values such as:
+| Situation | Expected behaviour |
+| --- | --- |
+| Only registered members have scores | Withhold the final result if other official teams are missing. |
+| One manager's history is temporarily unavailable | Leave the week incomplete and allow recovery. |
+| A complete result and an older table both exist | Show the complete result for the requested week. |
+| A previous season has the same gameweek number | Keep that season's result separate. |
+| A provisional card was sent earlier | Keep its original result and label on the [shared page](sharing.md). |
 
-- gameweek score
-- total points
-- transfer count
-- transfer cost
-
-This reduces the chance that provisional calculations leak into final league results.
-
-## Failure isolation
-
-External APIs are not perfectly reliable.
-
-A robust league refresh should distinguish between:
-
-- a temporary failure for one manager
-- a partial league refresh
-- a genuinely complete final result
-
-A single failed manager should be observable and retriable rather than silently poisoning the whole league or being ignored while the aggregate is still marked complete.
-
-## Read-path correctness
-
-Final data is only useful if the frontend actually reads it.
-
-One production issue occurred because a finished live snapshot correctly disappeared, but the standings read path then fell back to an older cache instead of the new final aggregate.
-
-The correction was to make the finished aggregate explicitly authoritative before legacy/cache fallback paths.
-
-The lesson: correctness depends on both the write path **and** the read path.
+[Back to the architecture](architecture.md)

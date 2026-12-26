@@ -1,78 +1,39 @@
-# Engineering Decisions and Lessons
+[FPL Banter](../README.md) / Engineering decisions
 
-This document captures selected decisions that shaped FPL Banter.
+# Decisions that changed the product
 
-## 1. Do not call FPL from page views
+## Using local state for standings
 
-**Decision:** Browser requests read FPL Banter state. Background processes own upstream FPL calls.
+A goal gives everyone a reason to refresh at once. With a [shared matchday refresh](live-scoring.md), more readers increase demand on our service without multiplying requests for the same player scores. The cost is a delay between FPL updating and a new snapshot reaching the browser.
 
-**Why:** User traffic should not directly multiply external API traffic.
+A team lookup or explicit membership check has a different purpose. Those actions can consult FPL when the app needs information it lacks.
 
-**Trade-off:** Data is refreshed on a cadence rather than instantaneously for every browser request.
+## Keeping the season in the data model
 
-## 2. Treat live and final data differently
+A manager keeps their account across seasons. Their FPL entry, league roster and results can change. The gameweek number alone cannot identify a result. I include the season when preparing picks and comparing [rivalry history](rivalries.md), and scope the tracked opponent to a particular league and season.
 
-**Decision:** Live calculations are provisional. Finished gameweeks are reconciled against official data.
+## Recovering from a misleading success
 
-**Why:** During active play, some final FPL mechanics are not fully settled.
+A worker once finished processing every manager it knew about. The league was still missing teams because the starting list came from app memberships. The [fix](reliability.md) began with the official roster and extended to the read path so the newly finalised result would actually reach the screen.
 
-**Trade-off:** The codebase needs separate live and final paths, but the resulting behaviour is easier to reason about.
+## Keeping authentication on the right origin
 
-## 3. Validate completeness before finalising
+A hard-coded API hostname caused cross-origin login failures when people visited the other version of the site address. I centralised browser request handling and used same-origin API requests in production. Local development can still point at a separate backend.
 
-**Decision:** A finished aggregate requires evidence that the expected official league roster was processed.
+## Testing analytics
 
-**Why:** A successful job execution is not the same thing as a complete dataset.
+I needed to exercise sign-up, league discovery and sharing without my own test sessions inflating visitor reports. The design answers three questions before sending an event.
 
-**Lesson:** Background jobs need data-quality invariants, not just exception handling.
+1. **Has the visitor opted in?** Without analytics consent, collection stays off.
+2. **Is this a production visitor session?** Local and staging builds, admin pages, signed-in admins and designated test accounts are excluded. A restored session waits for its account check.
+3. **Is this browser being used for testing?** A reversible browser preference covers signed-out testing too. When consent is present, a local preview shows event names and route templates.
 
-## 4. Scope derived data by season
+An unmarked signed-out browser looks like an ordinary visitor. The preference needs to be set separately in each browser profile. Changing it leaves historical data and account registration totals intact.
 
-**Decision:** Aggregated statistics include season context.
+I checked both directions in an isolated browser. With exclusion enabled, a consented visit produced a local preview. After reversal, the browser requested the analytics tag again. The test intercepted that request before it reached Google. This checks browser behaviour without making a claim about downstream reports.
 
-**Why:** FPL IDs, manager teams, and competition state change between seasons.
+## Releasing a change
 
-**Lesson:** Time-based products need explicit lifecycle boundaries.
+I use local tests and fictional league fixtures, exercise critical journeys in a browser, then check the candidate on staging. Before a production change I verify the release files and recovery materials. Afterwards I check the deployed pages and the behaviour that changed.
 
-## 5. Centralise HTTP behaviour in the frontend
-
-The frontend moved toward a shared request client rather than repeating fetch logic across many components.
-
-This creates one place for:
-
-- base URL handling
-- authentication headers
-- error parsing
-- request behaviour
-
-A later production issue demonstrated why this matters: a hard-coded `www` backend URL caused cross-origin login failures for users visiting the non-`www` site.
-
-The fix was to use same-origin production API requests while retaining explicit local development configuration.
-
-## 6. Test against real product behaviour
-
-Unit tests are valuable, but production data systems also need environment validation.
-
-The release pattern used for higher-risk changes is:
-
-1. local tests
-2. local browser verification
-3. staging deployment
-4. staging behaviour check
-5. production deployment
-6. production sanity check against official FPL data
-
-This caught several issues that a build-success signal alone would not have found.
-
-## 7. Product logic should be observable
-
-Derived features such as banter statistics are fun only if users trust them.
-
-For each statistic, the implementation needs:
-
-- a clear source of truth
-- a defined gameweek/season scope
-- predictable handling of missing data
-- a way to compare the result with official FPL information
-
-The more playful the feature, the more important the underlying calculation discipline becomes.
+Each check answers a different question. A matching file digest establishes which build is running. A browser test shows what a visitor can do. Restoring a backup into an isolated environment would establish whether the stored data can be recovered.
